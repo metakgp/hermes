@@ -7,27 +7,45 @@
   import { invoke } from "@tauri-apps/api/core";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Download } from "@lucide/svelte";
+  import { toast } from "svelte-sonner";
 
   let treeData: TreeNode[] = $state([]);
-  let nodeid: string;
+  let nodeid: string = $state("");
   onMount(() => {
-    // This will run when the component is mounted
     nodeid = page.url.searchParams.get("nodeid") || "";
-    if (nodeid) {
-      console.log("Node ID from URL:", nodeid);
-    } else {
-      console.error("No Node ID provided in URL");
+    if (!nodeid) {
+      toast.error("No peer node ID provided.");
+      return;
     }
     invoke<TreeNode[]>("get_remote_files", { nodeId: nodeid })
       .then((res) => {
         treeData = res as TreeNode[];
-        console.log("Data loaded:", treeData);
       })
-      .catch((e) => console.error("Error loading data:", e));
+      .catch((e) => toast.error(`Error loading files: ${e}`));
   });
-  function handleDownload(selectedNodesList: TreeNode[]) {
-    console.log("Downloading selected nodes:", selectedNodesList);
-    // TODO implement download logic here
+
+  async function handleDownload(selectedNodesList: TreeNode[]) {
+    if (!nodeid) return;
+    const seen = new Set<string>();
+    const items = selectedNodesList
+      .filter((node) => !node.children && !seen.has(node.path) && seen.add(node.path))
+      .map((node) => ({
+        hash: node.hash,
+        path: node.path,
+        size: node.size ?? null,
+      }));
+
+    if (items.length === 0) {
+      toast.info("No files selected to download.");
+      return;
+    }
+
+    try {
+      await invoke("download_files", { nodeId: nodeid, items });
+      toast.success(`Started ${items.length} download(s).`);
+    } catch (e) {
+      toast.error(`Error starting download: ${e}`);
+    }
   }
 </script>
 

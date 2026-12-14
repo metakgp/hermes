@@ -1,6 +1,7 @@
 <script lang="ts">
   import Upload from "@lucide/svelte/icons/upload";
   import Users from "@lucide/svelte/icons/users";
+  import Download from "@lucide/svelte/icons/download";
   import MessageSquare from "@lucide/svelte/icons/message-square";
   import CircleUser from "@lucide/svelte/icons/circle-user";
   import * as Sidebar from "$lib/components/ui/sidebar/index.js";
@@ -24,6 +25,12 @@
       icon: Users,
       route: "/peers",
       tooltip: "View online peers",
+    },
+    {
+      name: "Downloads",
+      icon: Download,
+      route: "/downloads",
+      tooltip: "View downloads",
     },
     {
       name: "Messages",
