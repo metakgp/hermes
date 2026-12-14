@@ -34,6 +34,7 @@ tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 tracing-appender = "0.2"
 postcard = "1.1.1"
 chrono = { version = "0.4.41", features = ["serde"] }
+toml = "1"
 
 [dev-dependencies]
 tokio = { version = "1.45.1", features = ["macros", "rt-multi-thread"] }

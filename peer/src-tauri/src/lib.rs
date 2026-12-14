@@ -1,3 +1,4 @@
+mod config;
 mod global;
 mod network;
 mod state;
@@ -77,16 +78,12 @@ async fn set_username(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     let mut state = state.0.lock().await;
-    if state.router.is_none() {
-        state
-            .spawn_endpoint(app.clone())
-            .await
-            .map_err(|err| err.to_string())?;
-    }
     state
-        .update_username(username)
+        .start_with_username(app, username.clone())
+        .await
         .map_err(|err| err.to_string())?;
-    state.start_discovery(app); // TODO Move this to a better place
+    state.config.username = Some(username);
+    state.save_config().map_err(|err| err.to_string())?;
     Ok(())
 }
 
@@ -96,8 +93,40 @@ async fn get_username(state: tauri::State<'_, AppStateWrapper>) -> Result<String
     let state = state.0.lock().await;
     state
         .get_username()
-        .clone()
         .ok_or_else(|| "Username not set".to_string())
+}
+
+#[instrument(skip_all, ret, err)]
+#[tauri::command]
+async fn get_downloads_folder(state: tauri::State<'_, AppStateWrapper>) -> Result<String, String> {
+    let state = state.0.lock().await;
+    Ok(state.config.downloads_folder.to_string_lossy().into_owned())
+}
+
+#[instrument(skip(state), ret, err)]
+#[tauri::command]
+async fn set_downloads_folder(
+    path: String,
+    state: tauri::State<'_, AppStateWrapper>,
+) -> Result<String, String> {
+    let dir = PathBuf::from(&path);
+    if !dir.is_absolute() {
+        return Err("Path must be absolute".to_string());
+    }
+    if !dir.is_dir() {
+        return Err("Path must be an existing directory".to_string());
+    }
+    let mut state = state.0.lock().await;
+    state.config.downloads_folder = dir;
+    state.save_config().map_err(|err| err.to_string())?;
+    Ok(path)
+}
+
+#[instrument(skip_all, ret, err)]
+#[tauri::command]
+async fn get_config_path(state: tauri::State<'_, AppStateWrapper>) -> Result<String, String> {
+    let state = state.0.lock().await;
+    Ok(state.config_path.to_string_lossy().into_owned())
 }
 
 #[instrument(skip(state), ret, err)]
@@ -184,14 +213,28 @@ pub fn run() {
                 let window = app.get_webview_window("main").unwrap();
                 window.open_devtools();
             }
-            app.manage(AppStateWrapper(Arc::new(Mutex::new(
-                AppState::new().expect("Failed to create AppState"),
-            ))));
+            let app_state = AppState::new().expect("Failed to create AppState");
+            let saved_username = app_state.config.username.clone();
+            app.manage(AppStateWrapper(Arc::new(Mutex::new(app_state))));
+            if let Some(username) = saved_username {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = app_handle.state::<AppStateWrapper>();
+                    let mut state = state.0.lock().await;
+                    if let Err(err) = state.start_with_username(app_handle.clone(), username).await
+                    {
+                        error!("Failed to auto-start with saved username: {err}");
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             set_username,
             get_username,
+            get_downloads_folder,
+            set_downloads_folder,
+            get_config_path,
             add_path,
             clear_files,
             get_peers,

@@ -2,10 +2,12 @@ use anyhow::{Context, Result};
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::AppHandle;
 use tokio::sync::Mutex;
 
+use crate::config::{default_config_path, AppConfig};
 use crate::network::discovery::run_discovery;
 use crate::network::protocol::FileProtocol;
 use crate::network::protocol::ALPN;
@@ -17,6 +19,8 @@ use iroh_mdns_address_lookup::MdnsAddressLookup;
 pub struct AppState {
     pub router: Option<iroh::protocol::Router>,
     pub mdns: Option<MdnsAddressLookup>,
+    pub config: AppConfig,
+    pub config_path: PathBuf,
     username: Option<String>,
     discovery_task: Option<tokio::task::JoinHandle<()>>,
     pub file_protocol: Option<FileProtocol>,
@@ -27,15 +31,34 @@ pub struct AppStateWrapper(pub Arc<Mutex<AppState>>);
 
 impl AppState {
     pub fn new() -> Result<Self> {
-        //let endpoint = setup_iroh(None).await?;
+        let config_path = default_config_path();
+        let config = AppConfig::load_from(&config_path);
+        if !config_path.exists() {
+            let _ = config.save_to(&config_path);
+        }
         Ok(Self {
             peers: Arc::new(Mutex::new(Vec::new())),
             router: None,
             mdns: None,
+            config,
+            config_path,
             username: None,
             discovery_task: None,
             file_protocol: None,
         })
+    }
+
+    pub fn save_config(&self) -> Result<()> {
+        self.config.save_to(&self.config_path)
+    }
+
+    pub async fn start_with_username(&mut self, app: AppHandle, username: String) -> Result<()> {
+        if self.router.is_none() {
+            self.spawn_endpoint(app.clone()).await?;
+        }
+        self.update_username(username)?;
+        self.start_discovery(app);
+        Ok(())
     }
 
     pub async fn spawn_endpoint(&mut self, app: AppHandle) -> Result<()> {
@@ -86,8 +109,8 @@ impl AppState {
         }
     }
 
-    pub fn get_username(&self) -> &Option<String> {
-        &self.username
+    pub fn get_username(&self) -> Option<String> {
+        self.username.clone().or_else(|| self.config.username.clone())
     }
 
     pub async fn get_peers(&mut self, app: AppHandle) -> Result<Vec<PeerSerializable>> {
