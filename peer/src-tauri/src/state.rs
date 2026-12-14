@@ -4,10 +4,11 @@ use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex;
 
 use crate::config::{default_config_path, AppConfig};
+use crate::download::DownloadManager;
 use crate::network::discovery::run_discovery;
 use crate::network::protocol::FileProtocol;
 use crate::network::protocol::ALPN;
@@ -24,6 +25,7 @@ pub struct AppState {
     username: Option<String>,
     discovery_task: Option<tokio::task::JoinHandle<()>>,
     pub file_protocol: Option<FileProtocol>,
+    pub download_manager: Option<DownloadManager>,
     pub peers: Arc<Mutex<Vec<Peer>>>,
 }
 
@@ -45,6 +47,7 @@ impl AppState {
             username: None,
             discovery_task: None,
             file_protocol: None,
+            download_manager: None,
         })
     }
 
@@ -73,11 +76,26 @@ impl AppState {
             .address_lookup()
             .context("Address lookup not initialized")?
             .add(mdns.clone());
-        let store = FsStore::load(&blobs_data_dir).await?;
-        let blobs = BlobsProtocol::new(&store, None);
+        let fs_store = FsStore::load(&blobs_data_dir).await?;
+        let blobs = BlobsProtocol::new(&fs_store, None);
+        let store: iroh_blobs::api::Store = fs_store.into();
 
         // TODO Recover uploaded_files from previous session
-        let proto = FileProtocol::new(store.into());
+        let proto = FileProtocol::new(store.clone());
+        let (dl_tx, mut dl_rx) = tokio::sync::mpsc::unbounded_channel();
+        let download_manager = DownloadManager::new(
+            store,
+            endpoint.clone(),
+            self.config.downloads_folder.clone(),
+            dl_tx,
+        );
+        let dl_app = app.clone();
+        tokio::spawn(async move {
+            while let Some(item) = dl_rx.recv().await {
+                let _ = dl_app.emit("download::updated", item);
+            }
+        });
+
         let router = Router::builder(endpoint.clone())
             .accept(iroh_blobs::ALPN, blobs.clone())
             .accept(ALPN, proto.clone())
@@ -87,6 +105,7 @@ impl AppState {
         self.router = Some(router);
         self.mdns = Some(mdns);
         self.file_protocol = Some(proto.clone());
+        self.download_manager = Some(download_manager);
         self.discovery_task = Some(tokio::spawn(async move {
             run_discovery(app, peers, stream).await;
         }));

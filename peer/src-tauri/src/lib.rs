@@ -10,6 +10,7 @@ use std::{path::PathBuf, str::FromStr, sync::Arc};
 use tokio::sync::Mutex;
 use tracing::{debug, error, info, instrument, trace, warn};
 
+use crate::download::{DownloadItem, DownloadManager, DownloadRequest};
 use crate::state::{AppState, AppStateWrapper, PeerSerializable};
 use anyhow::Result;
 use tauri::Manager;
@@ -118,7 +119,10 @@ async fn set_downloads_folder(
         return Err("Path must be an existing directory".to_string());
     }
     let mut state = state.0.lock().await;
-    state.config.downloads_folder = dir;
+    state.config.downloads_folder = dir.clone();
+    if let Some(dl) = &state.download_manager {
+        dl.set_downloads_folder(dir);
+    }
     state.save_config().map_err(|err| err.to_string())?;
     Ok(path)
 }
@@ -128,6 +132,48 @@ async fn set_downloads_folder(
 async fn get_config_path(state: tauri::State<'_, AppStateWrapper>) -> Result<String, String> {
     let state = state.0.lock().await;
     Ok(state.config_path.to_string_lossy().into_owned())
+}
+
+#[instrument(skip(state), ret, err)]
+#[tauri::command]
+async fn download_files(
+    node_id: EndpointId,
+    items: Vec<DownloadRequest>,
+    state: tauri::State<'_, AppStateWrapper>,
+) -> Result<Vec<DownloadItem>, String> {
+    let state = state.0.lock().await;
+    let dl = state
+        .download_manager
+        .as_ref()
+        .ok_or("Download manager not initialized")?;
+    dl.enqueue(node_id, items).map_err(|err| err.to_string())
+}
+
+#[instrument(skip_all, ret, err)]
+#[tauri::command]
+async fn get_downloads(
+    state: tauri::State<'_, AppStateWrapper>,
+) -> Result<Vec<DownloadItem>, String> {
+    let state = state.0.lock().await;
+    Ok(state
+        .download_manager
+        .as_ref()
+        .map(DownloadManager::list)
+        .unwrap_or_default())
+}
+
+#[instrument(skip(state), ret, err)]
+#[tauri::command]
+async fn cancel_download(
+    id: u64,
+    state: tauri::State<'_, AppStateWrapper>,
+) -> Result<(), String> {
+    let state = state.0.lock().await;
+    let dl = state
+        .download_manager
+        .as_ref()
+        .ok_or("Download manager not initialized")?;
+    dl.cancel(id).map_err(|err| err.to_string())
 }
 
 #[instrument(skip(state), ret, err)]
@@ -243,7 +289,10 @@ pub fn run() {
             ping_peer,
             get_uploaded_files_tree,
             get_remote_files,
-            remove_files
+            remove_files,
+            download_files,
+            get_downloads,
+            cancel_download
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
