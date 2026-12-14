@@ -214,7 +214,8 @@ impl FileProtocol {
                 .into_owned();
             files.push((name, path.to_path_buf()));
         } else {
-            collect_files(path, path, &mut files)?;
+            let root = path.parent().unwrap_or(path);
+            collect_files(root, path, &mut files)?;
         }
 
         let batch = self.store.blobs().batch().await?;
@@ -254,19 +255,34 @@ impl FileProtocol {
         Ok(())
     }
 
-    pub async fn remove_by_hash(&mut self, node_hash: &str) -> Result<()> {
+    pub async fn remove_by_hashes(&mut self, node_hashes: &[String]) -> Result<()> {
+        if node_hashes.is_empty() {
+            return Ok(());
+        }
+        let mut remaining: std::collections::HashSet<&str> =
+            node_hashes.iter().map(String::as_str).collect();
         let mut tag_stream = self.store.tags().list().await?;
         while let Some(tag) = tag_stream.next().await {
             let tag_info = tag?;
             let collection = Collection::load(tag_info.hash, &self.store).await?;
+            let mut matched = false;
             for (_name, file_hash) in collection.iter() {
-                if file_hash.to_string() == node_hash {
-                    self.store.tags().delete(tag_info.name.clone()).await?;
+                if remaining.remove(file_hash.to_string().as_str()) {
+                    matched = true;
+                }
+            }
+            if matched {
+                self.store.tags().delete(tag_info.name.clone()).await?;
+                if remaining.is_empty() {
                     return Ok(());
                 }
             }
         }
-        Err(anyhow::anyhow!("No tag found for file hash {}", node_hash))
+        let missing: Vec<&str> = remaining.into_iter().collect();
+        Err(anyhow::anyhow!(
+            "No tag found for file hash(es): {}",
+            missing.join(", ")
+        ))
     }
 
 }

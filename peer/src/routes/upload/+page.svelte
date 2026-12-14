@@ -88,7 +88,7 @@
 
     const nodeHashes = selectedNodesList.map((node) => node.hash);
     await toast.promise(
-      invoke("remove_files", { nodeHashes }).then(() => loadFiles()),
+      invoke("remove_files", { nodeHashes }).finally(() => loadFiles()),
       {
         loading: "Removing...",
         success: "Successfully removed files!",

@@ -143,11 +143,10 @@ async fn remove_files(
 
     let file_protocol = state.file_protocol.as_mut().ok_or("No file protocol found")?;
 
-    for node_hash in node_hashes {
-        file_protocol.remove_by_hash(&node_hash)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
+    file_protocol
+        .remove_by_hashes(&node_hashes)
+        .await
+        .map_err(|e| e.to_string())?;
 
     Ok(())
 }

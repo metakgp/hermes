@@ -95,6 +95,17 @@
       .filter((node) => node !== null);
   });
 
+  // Drop stale selections when tree data changes (e.g. after removal)
+  $effect(() => {
+    if (selectedNodes.size === 0) return;
+    const pruned = new Set(
+      [...selectedNodes].filter((id) => findNodeById(data, id) !== null),
+    );
+    if (pruned.size !== selectedNodes.size) {
+      selectedNodes = pruned;
+    }
+  });
+
   function sortNodes(
     nodes: Array<TreeNode & { level: number }>,
     field: SortField,
