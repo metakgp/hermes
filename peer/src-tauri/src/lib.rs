@@ -1,4 +1,5 @@
 mod config;
+mod download;
 mod global;
 mod network;
 mod state;
