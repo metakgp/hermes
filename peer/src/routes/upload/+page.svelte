@@ -1,6 +1,5 @@
 <script lang="ts">
   import { Button } from "$lib/components/ui/button/index.js";
-  import { Label } from "$lib/components/ui/label/index.js";
   import { open } from "@tauri-apps/plugin-dialog";
   import { invoke } from "@tauri-apps/api/core";
   import { onDestroy, onMount } from "svelte";
@@ -31,18 +30,18 @@
     unlisteners.forEach((unlisten) => unlisten());
   });
 
-  async function pickFolder() {
+  async function pickPaths(directory: boolean) {
     const selected = await open({
-      directory: false,
+      directory,
       multiple: true,
-      title: "Select a folder",
+      title: directory ? "Select folders" : "Select files",
     });
     if (!selected) {
-      toast.info("No folders selected.");
+      toast.info(directory ? "No folders selected." : "No files selected.");
       return;
     }
-    const folderPaths = Array.isArray(selected) ? selected : [selected];
-    await addPaths(folderPaths);
+    const paths = Array.isArray(selected) ? selected : [selected];
+    await addPaths(paths);
   }
   async function addPaths(folderPaths: string[]) {
     const importPromises = folderPaths.map(async (folderPath) => {
@@ -99,13 +98,12 @@
 </script>
 
 <h1 class="text-2xl font-bold m-8 mb-4">Shared Files</h1>
-<!-- Folder Picker Input -->
-<Label class="mb-2 inline-flex">Add a folder:</Label>
-<Button onclick={pickFolder} class="">Pick a folder</Button>
-
-<!-- Clear All Button -->
-<div class="flex justify-end m-8 mb-4">
-  <Button class="" onclick={clearAll}>Clear All</Button>
+<div class="flex items-center justify-between mx-8 mb-4">
+  <div class="flex items-center gap-2">
+    <Button onclick={() => pickPaths(false)}>Add Files</Button>
+    <Button variant="outline" onclick={() => pickPaths(true)}>Add Folder</Button>
+  </div>
+  <Button variant="destructive" onclick={clearAll}>Clear All</Button>
 </div>
 
 <div class="space-y-4 m-8 max-w-full">
