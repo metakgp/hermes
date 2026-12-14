@@ -1,9 +1,9 @@
-import { invoke } from '@tauri-apps/api/tauri';
+import { invoke } from '@tauri-apps/api/core';
 
 type LogLevel = 'error' | 'warn' | 'info' | 'debug' | 'trace';
 
 class Log {
-    public log(level: LogLevel, message: string, data: unknown = null): void {
+    public async log(level: LogLevel, message: string, data: unknown = null): Promise<void> {
         try {
             await invoke('log', {
                 level,
@@ -16,23 +16,23 @@ class Log {
     }
 
     public error(msg: string, data?: unknown): void {
-        this.log('error', msg, data);
+        void this.log('error', msg, data);
     }
 
-    public warn(msg: Loggable, data?: unknown): void {
-        this.log('warn', msg, data);
+    public warn(msg: string, data?: unknown): void {
+        void this.log('warn', msg, data);
     }
 
-    public info(msg: Loggable, data?: unknown): void {
-        this.log('info', msg, data);
+    public info(msg: string, data?: unknown): void {
+        void this.log('info', msg, data);
     }
 
-    public debug(msg: Loggable, data?: unknown): void {
-        this.log('debug', msg, data);
+    public debug(msg: string, data?: unknown): void {
+        void this.log('debug', msg, data);
     }
 
-    public trace(msg: Loggable, data?: unknown): void {
-        this.log('trace', msg, data);
+    public trace(msg: string, data?: unknown): void {
+        void this.log('trace', msg, data);
     }
 }
 

@@ -60,8 +60,11 @@
         const len = results.length;
         return `Successfully added ${len} folder(s).`;
       },
-      error: (e: { folderPath: string; error: any }) => {
-        return `While adding folder: ${e.folderPath} encountered an error: ${e.error}`;
+      error: (e: unknown) => {
+        const err = e as { folderPath?: string; error?: unknown };
+        return err?.folderPath
+          ? `While adding folder: ${err.folderPath} encountered an error: ${err.error}`
+          : `Error adding path: ${String(e)}`;
       },
     });
     await allPromises;

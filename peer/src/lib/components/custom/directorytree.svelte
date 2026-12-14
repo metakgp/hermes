@@ -31,7 +31,7 @@
     selectable?: boolean;
     searchable?: boolean;
     onNodeClick?: (node: TreeNode) => void;
-    selectedItemsActions?: Snippet<TreeNode[]>;
+    selectedItemsActions?: Snippet<[TreeNode[]]>;
   }
 
   let {
