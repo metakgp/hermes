@@ -23,16 +23,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1.0.98"
 tauri-plugin-dialog = "2"
-iroh = { version = "0.35.0", features = ["discovery-local-network"] }
-iroh-blobs = { version = "0.35.0", features = ["rpc"] }
-iroh-docs = { version = "0.35.0", features = ["rpc"] }
+iroh = "1.7.0"
+iroh-mdns-address-lookup = "0.6.1"
+iroh-blobs = "0.105.0"
 tokio = "1.45.1"
-futures-core = "0.3.31"
 futures-lite = "2.6.0"
 dirs = "6.0.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 tracing-appender = "0.2"
 postcard = "1.1.1"
-quic-rpc = "0.20.0"
 chrono = { version = "0.4.41", features = ["serde"] }

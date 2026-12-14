@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
+use iroh::endpoint::presets;
 use iroh::protocol::Router;
-use iroh::Endpoint;
+use iroh::{Endpoint, EndpointAddr, EndpointId};
 use std::sync::Arc;
 use tauri::AppHandle;
 use tokio::sync::Mutex;
@@ -8,11 +9,14 @@ use tokio::sync::Mutex;
 use crate::network::discovery::run_discovery;
 use crate::network::protocol::FileProtocol;
 use crate::network::protocol::ALPN;
-use iroh_blobs::net_protocol::Blobs;
+use iroh_blobs::store::fs::FsStore;
+use iroh_blobs::BlobsProtocol;
+use iroh_mdns_address_lookup::MdnsAddressLookup;
 
 #[derive(Debug)]
 pub struct AppState {
     pub router: Option<iroh::protocol::Router>,
+    pub mdns: Option<MdnsAddressLookup>,
     username: Option<String>,
     discovery_task: Option<tokio::task::JoinHandle<()>>,
     pub file_protocol: Option<FileProtocol>,
@@ -27,6 +31,7 @@ impl AppState {
         Ok(Self {
             peers: Arc::new(Mutex::new(Vec::new())),
             router: None,
+            mdns: None,
             username: None,
             discovery_task: None,
             file_protocol: None,
@@ -38,18 +43,30 @@ impl AppState {
             return Ok(());
         }
         let blobs_data_dir = crate::global::APP_DATA_DIR.join("blobs");
-        let endpoint = Endpoint::builder().discovery_local_network().bind().await?;
-        let blobs = Blobs::persistent(&blobs_data_dir).await?.build(&endpoint);
+        let endpoint = Endpoint::builder(presets::Minimal).bind().await?;
+        let mdns = MdnsAddressLookup::builder().build(endpoint.id())?;
+        let stream = mdns.subscribe().await;
+        endpoint
+            .address_lookup()
+            .context("Address lookup not initialized")?
+            .add(mdns.clone());
+        let store = FsStore::load(&blobs_data_dir).await?;
+        let blobs = BlobsProtocol::new(&store, None);
 
         // TODO Recover uploaded_files from previous session
-        let proto = FileProtocol::new(blobs.client().clone(), app);
+        let proto = FileProtocol::new(store.into(), app.clone());
         let router = Router::builder(endpoint.clone())
             .accept(iroh_blobs::ALPN, blobs.clone())
             .accept(ALPN, proto.clone())
             .spawn();
 
+        let peers = Arc::clone(&self.peers);
         self.router = Some(router);
+        self.mdns = Some(mdns);
         self.file_protocol = Some(proto.clone());
+        self.discovery_task = Some(tokio::spawn(async move {
+            run_discovery(app, peers, stream).await;
+        }));
         Ok(())
     }
 
@@ -58,7 +75,7 @@ impl AppState {
             Some(router) => {
                 router
                     .endpoint()
-                    .set_user_data_for_discovery(Some(username.clone().try_into()?));
+                    .set_user_data_for_address_lookup(Some(username.clone().try_into()?));
                 self.username = Some(username);
                 Ok(())
             }
@@ -94,24 +111,23 @@ impl AppState {
             }
         }
 
-        let app_clone = app.clone();
-
-        let handle = tokio::task::spawn(async move {
-            if let Err(e) = run_discovery(app_clone).await {
-                eprintln!("Discovery stream error: {:?}", e);
-            }
-        });
-
-        self.discovery_task = Some(handle);
+        let Some(mdns) = self.mdns.clone() else {
+            return;
+        };
+        let peers = Arc::clone(&self.peers);
+        self.discovery_task = Some(tokio::spawn(async move {
+            let stream = mdns.subscribe().await;
+            run_discovery(app, peers, stream).await;
+        }));
     }
 
-    pub async fn get_node_addr(&self, node_id: iroh::NodeId) -> Result<iroh::NodeAddr> {
+    pub async fn get_node_addr(&self, node_id: EndpointId) -> Result<EndpointAddr> {
         self.peers
             .lock()
             .await
             .iter()
             .find_map(|peer| {
-                if peer.node_addr.node_id == node_id {
+                if peer.node_addr.id == node_id {
                     Some(peer.node_addr.clone())
                 } else {
                     None
@@ -124,21 +140,20 @@ impl AppState {
 #[derive(Clone, Debug)]
 pub struct Peer {
     pub username: String,
-    pub node_addr: iroh::NodeAddr,
-    pub last_seen: tokio::time::Instant,
+    pub node_addr: EndpointAddr,
 }
 
 #[derive(Clone, serde::Serialize, Debug)]
 pub struct PeerSerializable {
     pub username: String,
-    pub node_id: iroh::NodeId,
+    pub node_id: EndpointId,
 }
 
 impl From<Peer> for PeerSerializable {
     fn from(peer: Peer) -> Self {
         Self {
             username: peer.username,
-            node_id: peer.node_addr.node_id,
+            node_id: peer.node_addr.id,
         }
     }
 }

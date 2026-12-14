@@ -2,7 +2,7 @@ mod global;
 mod network;
 mod state;
 mod utils;
-use iroh::NodeId;
+use iroh::EndpointId;
 use network::protocol::{client::list_remote_files, TreeNode};
 use std::{path::PathBuf, str::FromStr, sync::Arc};
 use tokio::sync::Mutex;
@@ -62,7 +62,7 @@ async fn ping_peer(
     }
     let endpoint = state.router.clone().unwrap().endpoint().clone();
     let node_id =
-        iroh::NodeId::from_str(peer_id.as_str()).map_err(|_| "Invalid node ID".to_string())?;
+        EndpointId::from_str(peer_id.as_str()).map_err(|_| "Invalid node ID".to_string())?;
     let node_addr = state.get_node_addr(node_id).await.map_err(|err| err.to_string())?;
     crate::network::protocol::client::ping_peer(&endpoint, node_addr)
         .await
@@ -104,7 +104,7 @@ async fn get_username(state: tauri::State<'_, AppStateWrapper>) -> Result<String
 #[tauri::command]
 async fn get_remote_files(
     state: tauri::State<'_, AppStateWrapper>,
-    node_id: NodeId,
+    node_id: EndpointId,
 ) -> Result<Vec<TreeNode>, String> {
     let state = state.0.lock().await;
     let endpoint = state

@@ -1,18 +1,16 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use futures_lite::future::Boxed as BoxedFuture;
 use futures_lite::StreamExt;
-use iroh::endpoint::Connection;
-use iroh::endpoint::RecvStream;
-use iroh::endpoint::SendStream;
-use iroh::protocol::ProtocolHandler;
-use iroh::NodeAddr;
-use iroh_blobs::Hash;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::protocol::{AcceptError, ProtocolHandler};
+use iroh::EndpointAddr;
+use iroh_blobs::api::blobs::{AddPathOptions, BlobStatus, ImportMode};
+use iroh_blobs::api::{Store, Tag};
+use iroh_blobs::format::collection::Collection;
+use iroh_blobs::{BlobFormat, Hash};
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
-use serde::Serialize;
-use std::path::Path;
-use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 use tracing::{info, trace};
 pub const ALPN: &[u8] = b"hermes/file-protocol/0";
@@ -71,78 +69,76 @@ pub struct ProgressMessage {
 
 const CURRENT_PROTOCOL_VERSION: u16 = 1;
 const SUPPORTED_VERSIONS: [u16; 1] = [CURRENT_PROTOCOL_VERSION];
-type BlobsClient = iroh_blobs::rpc::client::blobs::Client<
-    quic_rpc::transport::flume::FlumeConnector<
-        iroh_blobs::rpc::proto::Response,
-        iroh_blobs::rpc::proto::Request,
-    >,
->;
+
 #[derive(Debug, Clone)]
 pub struct FileProtocol {
-    blobs_client: BlobsClient,
+    store: Store,
     app_handle: AppHandle,
 }
 
 impl ProtocolHandler for FileProtocol {
-    fn accept(&self, connection: Connection) -> BoxedFuture<Result<()>> {
-        let this = self.clone();
-        Box::pin(async move {
-            let node_id = connection.remote_node_id()?;
-            trace!("accepted connection from {node_id}");
-            let (mut send, mut recv) = connection.accept_bi().await?;
-
-            // Could be used to handle different protocol versions in the future
-            let _negotiated_version =
-                negotiate_version(&mut send, &mut recv, ConnectionRole::Listener).await?;
-
-            loop {
-                let command: ProtocolRequestCommand = recv_msg(&mut recv).await?;
-                match command {
-                    ProtocolRequestCommand::Ping => {
-                        info!("Received ping, sending pong.");
-                        let response = ProtocolResponseCommand::Pong;
-                        send_msg(&mut send, &response).await?;
-                    }
-                    ProtocolRequestCommand::ListFileRequest { filter } => {
-                        let files = if let Some(filter) = filter {
-                            let uploaded_files = this.get_files_tree(filter.depth).await?;
-                            // TODO implement filtering logic
-                            uploaded_files
-                        } else {
-                            this.get_files_tree(None).await?
-                        };
-                        let response = ProtocolResponseCommand::ListFileResponse { files };
-                        send_msg(&mut send, &response).await?;
-                    }
-                    ProtocolRequestCommand::Quit => {
-                        trace!("Received quit command, closing connection.");
-                        break;
-                    }
-                }
-            }
-
-            Ok(())
-        })
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        self.handle_connection(connection)
+            .await
+            .map_err(|e| std::io::Error::other(e).into())
     }
 }
 
 impl FileProtocol {
-    pub fn new(blobs_client: BlobsClient, app: AppHandle) -> Self {
+    pub fn new(store: Store, app: AppHandle) -> Self {
         Self {
-            blobs_client,
+            store,
             app_handle: app,
         }
+    }
+
+    async fn handle_connection(&self, connection: Connection) -> Result<()> {
+        let node_id = connection.remote_id();
+        trace!("accepted connection from {node_id}");
+        let (mut send, mut recv) = connection.accept_bi().await?;
+
+        // Could be used to handle different protocol versions in the future
+        let _negotiated_version =
+            negotiate_version(&mut send, &mut recv, ConnectionRole::Listener).await?;
+
+        loop {
+            let command: ProtocolRequestCommand = recv_msg(&mut recv).await?;
+            match command {
+                ProtocolRequestCommand::Ping => {
+                    info!("Received ping, sending pong.");
+                    let response = ProtocolResponseCommand::Pong;
+                    send_msg(&mut send, &response).await?;
+                }
+                ProtocolRequestCommand::ListFileRequest { filter } => {
+                    let files = if let Some(filter) = filter {
+                        let uploaded_files = self.get_files_tree(filter.depth).await?;
+                        // TODO implement filtering logic
+                        uploaded_files
+                    } else {
+                        self.get_files_tree(None).await?
+                    };
+                    let response = ProtocolResponseCommand::ListFileResponse { files };
+                    send_msg(&mut send, &response).await?;
+                }
+                ProtocolRequestCommand::Quit => {
+                    trace!("Received quit command, closing connection.");
+                    break;
+                }
+            }
+        }
+
+        Ok(())
     }
 
     pub async fn get_files_tree(&self, depth: Option<usize>) -> Result<Vec<TreeNode>> {
         let mut res = Vec::new();
 
-        let mut tag_stream = self.blobs_client.tags().list().await?;
+        let mut tag_stream = self.store.tags().list().await?;
         // stream
         while let Some(tag) = tag_stream.next().await {
             let tag_info = tag?;
             let root_path = tag_info.name.to_string();
-            let collection = self.blobs_client.get_collection(tag_info.hash).await?;
+            let collection = Collection::load(tag_info.hash, &self.store).await?;
 
             for (name, hash) in collection.iter() {
                 let path = PathBuf::from(&name);
@@ -163,14 +159,18 @@ impl FileProtocol {
                             .as_mut()
                             .expect("Node should have children");
                     } else {
-                        let size = self.blobs_client.read(*hash).await?.size();
+                        let size = match self.store.blobs().status(*hash).await? {
+                            BlobStatus::Complete { size } => Some(size),
+                            BlobStatus::Partial { size } => size,
+                            BlobStatus::NotFound => None,
+                        };
                         let children = if i == len - 1 { None } else { Some(Vec::new()) };
                         let new_node = TreeNode {
                             id: id.to_string(),
                             name: p.to_string_lossy().to_string(),
                             hash: hash.to_string(),
                             path: cur_path.to_string_lossy().to_string(),
-                            size: Some(size),
+                            size,
                             children,
                             modified: None,
                         };
@@ -203,41 +203,65 @@ impl FileProtocol {
     ///
     /// If the input is a directory, the collection contains all the files in the
     /// directory.
-    pub async fn import(&self, path: impl AsRef<Path>) -> Result<(iroh_blobs::Tag, Hash)> {
-        let batch = self.blobs_client.batch().await?;
+    pub async fn import(&self, path: impl AsRef<Path>) -> Result<(Tag, Hash)> {
         let path = path.as_ref();
-        let temp_tag = batch
-            .add_dir_with_opts(
-                path.into(),
-                iroh_blobs::rpc::client::blobs::AddDirOpts {
-                    import_mode: iroh_blobs::store::ImportMode::TryReference,
-                    wrap: iroh_blobs::rpc::client::blobs::WrapOption::Wrap { name: None },
-                    io_parallelism: 4,
-                },
-            )
-            .await
-            .context("Failed to import file or directory")?;
-        let tag = iroh_blobs::Tag::from(path.to_str().context("Not a valid UTF-8 path")?);
-        let hash = *temp_tag.hash();
-        batch.persist_to(temp_tag, tag.clone()).await?;
+        let mut files = Vec::new();
+        if path.is_file() {
+            let name = path
+                .file_name()
+                .context("Invalid file name")?
+                .to_string_lossy()
+                .into_owned();
+            files.push((name, path.to_path_buf()));
+        } else {
+            collect_files(path, path, &mut files)?;
+        }
+
+        let batch = self.store.blobs().batch().await?;
+        let mut items = Vec::with_capacity(files.len());
+        for (name, file_path) in files {
+            let temp_tag = batch
+                .add_path_with_opts(AddPathOptions {
+                    path: file_path,
+                    mode: ImportMode::TryReference,
+                    format: BlobFormat::Raw,
+                })
+                .temp_tag()
+                .await
+                .context("Failed to import file or directory")?;
+            items.push((name, temp_tag));
+        }
+
+        let collection: Collection = items
+            .iter()
+            .map(|(name, tt)| (name.clone(), tt.hash()))
+            .collect();
+        let collection_tt = collection.store(&self.store).await?;
+        let tag = Tag::from(path.to_str().context("Not a valid UTF-8 path")?);
+        let hash = collection_tt.hash();
+        self.store
+            .tags()
+            .set(tag.clone(), collection_tt.hash_and_format())
+            .await?;
+        drop(items);
         drop(batch);
         info!("Imported {} with hash {}", path.display(), hash);
         Ok((tag, hash))
     }
 
     pub async fn clear_all_files(&mut self) -> Result<()> {
-        self.blobs_client.tags().delete_all().await?;
+        self.store.tags().delete_all().await?;
         Ok(())
     }
 
     pub async fn remove_by_hash(&mut self, node_hash: &str) -> Result<()> {
-        let mut tag_stream = self.blobs_client.tags().list().await?;
+        let mut tag_stream = self.store.tags().list().await?;
         while let Some(tag) = tag_stream.next().await {
             let tag_info = tag?;
-            let collection = self.blobs_client.get_collection(tag_info.hash).await?;
+            let collection = Collection::load(tag_info.hash, &self.store).await?;
             for (_name, file_hash) in collection.iter() {
                 if file_hash.to_string() == node_hash {
-                    self.blobs_client.tags().delete(tag_info.name.clone()).await?;
+                    self.store.tags().delete(tag_info.name.clone()).await?;
                     return Ok(());
                 }
             }
@@ -245,6 +269,25 @@ impl FileProtocol {
         Err(anyhow::anyhow!("No tag found for file hash {}", node_hash))
     }
 
+}
+
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(root, &path, out)?;
+        } else if path.is_file() {
+            let rel = path.strip_prefix(root)?;
+            let name = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            out.push((name, path));
+        }
+    }
+    Ok(())
 }
 
 enum ConnectionRole {
@@ -322,7 +365,7 @@ pub mod client {
     use super::*;
     pub async fn ping_peer(
         endpoint: &iroh::endpoint::Endpoint,
-        node_addr: impl Into<NodeAddr>,
+        node_addr: impl Into<EndpointAddr>,
     ) -> Result<()> {
         let node_addr = node_addr.into();
         let conn = endpoint.connect(node_addr.clone(), ALPN).await?;
@@ -330,7 +373,7 @@ pub mod client {
         let (mut send, mut recv) = conn.open_bi().await?;
         negotiate_version(&mut send, &mut recv, ConnectionRole::Initiator).await?;
         send_msg(&mut send, &ProtocolRequestCommand::Ping).await?;
-        info!("Sent ping to {}", &node_addr.node_id);
+        info!("Sent ping to {}", &node_addr.id);
         let recv: ProtocolResponseCommand = recv_msg(&mut recv).await?;
         info!("Received response: {:?}", recv);
         Ok(())
@@ -338,7 +381,7 @@ pub mod client {
 
     pub async fn list_remote_files(
         endpoint: &iroh::endpoint::Endpoint,
-        node_addr: impl Into<NodeAddr>,
+        node_addr: impl Into<EndpointAddr>,
         filter: Option<FileFilter>,
     ) -> Result<Vec<TreeNode>> {
         let node_addr = node_addr.into();
