@@ -54,7 +54,7 @@ impl AppState {
         let blobs = BlobsProtocol::new(&store, None);
 
         // TODO Recover uploaded_files from previous session
-        let proto = FileProtocol::new(store.into(), app.clone());
+        let proto = FileProtocol::new(store.into());
         let router = Router::builder(endpoint.clone())
             .accept(iroh_blobs::ALPN, blobs.clone())
             .accept(ALPN, proto.clone())

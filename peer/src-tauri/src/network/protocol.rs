@@ -11,7 +11,6 @@ use iroh_blobs::{BlobFormat, Hash};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use tauri::AppHandle;
 use tracing::{info, trace};
 pub const ALPN: &[u8] = b"hermes/file-protocol/0";
 
@@ -73,7 +72,6 @@ const SUPPORTED_VERSIONS: [u16; 1] = [CURRENT_PROTOCOL_VERSION];
 #[derive(Debug, Clone)]
 pub struct FileProtocol {
     store: Store,
-    app_handle: AppHandle,
 }
 
 impl ProtocolHandler for FileProtocol {
@@ -85,11 +83,8 @@ impl ProtocolHandler for FileProtocol {
 }
 
 impl FileProtocol {
-    pub fn new(store: Store, app: AppHandle) -> Self {
-        Self {
-            store,
-            app_handle: app,
-        }
+    pub fn new(store: Store) -> Self {
+        Self { store }
     }
 
     async fn handle_connection(&self, connection: Connection) -> Result<()> {
