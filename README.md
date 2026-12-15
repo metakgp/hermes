@@ -117,17 +117,35 @@ To set up a local development environment for HERMES, follow the steps below.
 
 This will start the Tauri development environment with hot-reload enabled for both the Rust backend and Svelte frontend.
 
+#### Testing
+1. Rust unit & P2P integration tests (inside `peer/src-tauri/`)
+   ```sh
+   cargo test
+   ```
+
+2. Two peer local smoke test
+   ```sh
+   mkdir -p /tmp/p1 /tmp/p2
+   # Terminal 1
+   RUST_LOG=hermes_lib=debug HERMES_DATA_DIR=/tmp/p1 pnpm tauri dev
+   # Terminal 2 (after Terminal 1 finishes building)
+   RUST_LOG=hermes_lib=debug HERMES_DATA_DIR=/tmp/p2 ./src-tauri/target/debug/hermes
+   ```
+
+*(In release builds, logs are written to `<data_dir>/hermes/logs/hermes.log`)*
+
+#### Configuration
+Peer settings are persisted in `<config_dir>/hermes/config.toml` (or `$HERMES_DATA_DIR/hermes/config.toml` when set), currently storing only the `username` and `downloads_folder`.
+
 <p align="right">(<a href="#top">back to top</a>)</p>
 
 <!-- USAGE EXAMPLES -->
 ## Usage
 
-HERMES is currently in active development. Once released, it will provide:
+Hermes currently supports local-network (mDNS) peer discovery, sharing files/folders, browsing remote peer trees, and downloading files/folders. Planned additions:
 
-- **File Sharing**: Direct P2P file transfers between campus users
-- **Real-time Chat**: Instant messaging with connected peers
-
-More usage examples and screenshots will be added as the project progresses.
+- **Host Integration**: Campus-wide discovery, KGP OAuth verification, and moderation (`host/`)
+- **Real-time Chat**: Instant messaging with connected peers (`iroh-gossip`)
 
 <p align="right">(<a href="#top">back to top</a>)</p>
 
